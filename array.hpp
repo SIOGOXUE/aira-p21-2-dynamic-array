@@ -5,7 +5,6 @@
 #include <cstdlib>
 #include <functional>
 #include <new>
-#include <type_traits>
 #include <utility>
 
 template< typename T >
@@ -264,8 +263,25 @@ public:
     void remove( int index )
     {
         assert( index >= 0 && index < m_size );
-        for ( int i = index; i < m_size - 1; ++i )
-            m_data[ i ] = move_if_noexcept_assign( m_data[ i + 1 ] );
+
+        int dead = index;
+        try
+        {
+            for ( int i = index; i < m_size - 1; ++i )
+            {
+                dead = i;
+                m_data[ i ].~T();
+                new ( m_data + i ) T( std::move_if_noexcept( m_data[ i + 1 ] ) );
+            }
+        }
+        catch ( ... )
+        {
+            for ( int i = m_size - 1; i > dead; --i )
+                m_data[ i ].~T();
+            m_size = dead;
+            throw;
+        }
+
         m_data[ m_size - 1 ].~T();
         --m_size;
     }
@@ -350,14 +366,6 @@ public:
     }
 
 private:
-    template< typename U >
-    struct move_if_noexcept_assign_cond
-        : public std::bool_constant<
-            std::is_nothrow_move_assignable_v<U> || !std::is_copy_assignable_v<U>
-        >
-    {};
-
-private:
     static T* allocate( int capacity )
     {
         if ( capacity <= 0 )
@@ -424,13 +432,6 @@ private:
         m_capacity = capacity;
     }
 
-    template< typename U >
-    static std::conditional_t< move_if_noexcept_assign_cond<U>::value, U&&, const U& >
-    move_if_noexcept_assign( U& value ) noexcept
-    {
-        return std::move( value );
-    }
-
     bool isElementOfThis( const T& value ) const
     {
         if ( m_size == 0 )
@@ -454,19 +455,29 @@ private:
             return index;
         }
 
-        void* ptr = static_cast<void*>( m_data + m_size );
-        new ( ptr ) T( std::move_if_noexcept( m_data[ m_size - 1 ] ) );
+        T inserted( value );
+        new ( m_data + m_size ) T( std::move_if_noexcept( m_data[ m_size - 1 ] ) );
+        int dead = m_size;
         try
         {
             for ( int i = m_size - 1; i > index; --i )
-                m_data[ i ] = move_if_noexcept_assign( m_data[ i - 1 ] );
-            m_data[ index ] = value;
+            {
+                dead = i;
+                m_data[ i ].~T();
+                new ( m_data + i ) T( std::move_if_noexcept( m_data[ i - 1 ] ) );
+            }
+            dead = index;
+            m_data[ index ].~T();
+            new ( m_data + index ) T( std::move_if_noexcept( inserted ) );
         }
         catch ( ... )
         {
-            m_data[ m_size ].~T();
+            for ( int i = m_size; i > dead; --i )
+                m_data[ i ].~T();
+            m_size = dead;
             throw;
         }
+
         ++m_size;
         return index;
     }

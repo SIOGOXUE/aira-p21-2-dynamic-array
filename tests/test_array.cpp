@@ -114,60 +114,11 @@ struct ThrowingTracked {
 int ThrowingTracked::alive = 0;
 int ThrowingTracked::copiesUntilThrow = -1;
 
-struct FailingAssign {
-    static int alive;
-    static int assignsLeft;
+struct Immutable {
+    const int value;
 
-    int value;
-
-    explicit FailingAssign(int value) : value(value) {
-        ++alive;
-    }
-
-    FailingAssign(const FailingAssign& other) : value(other.value) {
-        ++alive;
-    }
-
-    FailingAssign(FailingAssign&& other) noexcept : value(other.value) {
-        ++alive;
-        other.value = -1;
-    }
-
-    FailingAssign& operator=(const FailingAssign& other) {
-        check();
-        value = other.value;
-        return *this;
-    }
-
-    FailingAssign& operator=(FailingAssign&& other) noexcept(false) {
-        check();
-        value = other.value;
-        other.value = -1;
-        return *this;
-    }
-
-    ~FailingAssign() {
-        --alive;
-    }
-
-    static void reset() {
-        alive = 0;
-        assignsLeft = -1;
-    }
-
-private:
-    static void check() {
-        if (assignsLeft == 0) {
-            throw std::runtime_error("assignment failed");
-        }
-        if (assignsLeft > 0) {
-            --assignsLeft;
-        }
-    }
+    explicit Immutable(int value) : value(value) {}
 };
-
-int FailingAssign::alive = 0;
-int FailingAssign::assignsLeft = -1;
 
 class ArrayTest : public CppUnit::TestFixture {
     CPPUNIT_TEST_SUITE(ArrayTest);
@@ -195,6 +146,7 @@ class ArrayTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(testInsertGrowthExceptionSafety);
     CPPUNIT_TEST(testInsertExceptionBasicSafety);
     CPPUNIT_TEST(testRemoveExceptionBasicSafety);
+    CPPUNIT_TEST(testNonAssignableType);
     CPPUNIT_TEST(testCopyConstructorExceptionSafety);
     CPPUNIT_TEST(testAliasedInsert);
     CPPUNIT_TEST(testConstIteratorDetailed);
@@ -209,7 +161,6 @@ public:
     void setUp() override {
         Tracked::reset();
         ThrowingTracked::reset();
-        FailingAssign::reset();
     }
 
     void testDefaultAndCapacityConstructors() {
@@ -654,7 +605,7 @@ public:
         array.insert(0, Tracked(100));
         CPPUNIT_ASSERT_EQUAL(10, array.size());
         CPPUNIT_ASSERT_EQUAL(1, Tracked::copies);
-        CPPUNIT_ASSERT_EQUAL(9, Tracked::moves);
+        CPPUNIT_ASSERT_EQUAL(10, Tracked::moves);
         CPPUNIT_ASSERT_EQUAL(100, array[0].value);
         CPPUNIT_ASSERT_EQUAL(8, array[9].value);
     }
@@ -734,43 +685,57 @@ public:
 
     void testInsertExceptionBasicSafety() {
         {
-            Array<FailingAssign> array;
+            Array<ThrowingTracked> array;
             for (int i = 0; i < 5; ++i) {
-                array.insert(FailingAssign(i));
+                array.insert(ThrowingTracked(i));
             }
-            CPPUNIT_ASSERT_EQUAL(5, array.size());
-            CPPUNIT_ASSERT_EQUAL(5, FailingAssign::alive);
+            CPPUNIT_ASSERT_EQUAL(5, ThrowingTracked::alive);
 
-            FailingAssign::assignsLeft = 1;
+            ThrowingTracked::copiesUntilThrow = 0;
             bool threw = false;
             try {
-                array.insert(0, FailingAssign(9));
+                array.insert(1, ThrowingTracked(99));
             } catch (const std::runtime_error&) {
                 threw = true;
             }
 
             CPPUNIT_ASSERT(threw);
             CPPUNIT_ASSERT_EQUAL(5, array.size());
-            CPPUNIT_ASSERT_EQUAL(5, FailingAssign::alive);
+            CPPUNIT_ASSERT_EQUAL(5, ThrowingTracked::alive);
+            for (int i = 0; i < array.size(); ++i) {
+                CPPUNIT_ASSERT_EQUAL(i, array[i].value);
+            }
 
-            FailingAssign::assignsLeft = -1;
-            array.insert(0, FailingAssign(100));
-            CPPUNIT_ASSERT_EQUAL(6, array.size());
-            array.remove(0);
-            CPPUNIT_ASSERT_EQUAL(5, array.size());
-            CPPUNIT_ASSERT_EQUAL(5, FailingAssign::alive);
+            ThrowingTracked::copiesUntilThrow = 3;
+            threw = false;
+            try {
+                array.insert(1, ThrowingTracked(99));
+            } catch (const std::runtime_error&) {
+                threw = true;
+            }
+
+            CPPUNIT_ASSERT(threw);
+            CPPUNIT_ASSERT_EQUAL(array.size(), ThrowingTracked::alive);
+            for (int i = 0; i < array.size(); ++i) {
+                CPPUNIT_ASSERT_EQUAL(i, array[i].value);
+            }
+
+            ThrowingTracked::copiesUntilThrow = -1;
+            array.insert(ThrowingTracked(42));
+            CPPUNIT_ASSERT_EQUAL(array.size(), ThrowingTracked::alive);
         }
-        CPPUNIT_ASSERT_EQUAL(0, FailingAssign::alive);
+        CPPUNIT_ASSERT_EQUAL(0, ThrowingTracked::alive);
     }
 
     void testRemoveExceptionBasicSafety() {
         {
-            Array<FailingAssign> array;
+            Array<ThrowingTracked> array;
             for (int i = 0; i < 5; ++i) {
-                array.insert(FailingAssign(i));
+                array.insert(ThrowingTracked(i));
             }
+            CPPUNIT_ASSERT_EQUAL(5, ThrowingTracked::alive);
 
-            FailingAssign::assignsLeft = 2;
+            ThrowingTracked::copiesUntilThrow = 0;
             bool threw = false;
             try {
                 array.remove(1);
@@ -779,17 +744,103 @@ public:
             }
 
             CPPUNIT_ASSERT(threw);
-            CPPUNIT_ASSERT_EQUAL(5, array.size());
-            CPPUNIT_ASSERT_EQUAL(5, FailingAssign::alive);
+            CPPUNIT_ASSERT_EQUAL(1, array.size());
+            CPPUNIT_ASSERT_EQUAL(0, array[0].value);
+            CPPUNIT_ASSERT_EQUAL(array.size(), ThrowingTracked::alive);
 
-            FailingAssign::assignsLeft = -1;
+            ThrowingTracked::copiesUntilThrow = -1;
+            array.insert(ThrowingTracked(9));
+            CPPUNIT_ASSERT_EQUAL(2, array.size());
+            CPPUNIT_ASSERT_EQUAL(9, array[1].value);
+            CPPUNIT_ASSERT_EQUAL(2, ThrowingTracked::alive);
+        }
+        CPPUNIT_ASSERT_EQUAL(0, ThrowingTracked::alive);
+
+        {
+            Array<ThrowingTracked> array;
+            for (int i = 0; i < 5; ++i) {
+                array.insert(ThrowingTracked(i));
+            }
+
+            ThrowingTracked::copiesUntilThrow = 2;
+            bool threw = false;
+            try {
+                array.remove(0);
+            } catch (const std::runtime_error&) {
+                threw = true;
+            }
+
+            CPPUNIT_ASSERT(threw);
+            CPPUNIT_ASSERT_EQUAL(2, array.size());
+            CPPUNIT_ASSERT_EQUAL(1, array[0].value);
+            CPPUNIT_ASSERT_EQUAL(2, array[1].value);
+            CPPUNIT_ASSERT_EQUAL(array.size(), ThrowingTracked::alive);
+
+            ThrowingTracked::copiesUntilThrow = -1;
+            array.remove(0);
+            CPPUNIT_ASSERT_EQUAL(1, array.size());
+            CPPUNIT_ASSERT_EQUAL(2, array[0].value);
+            CPPUNIT_ASSERT_EQUAL(1, ThrowingTracked::alive);
+        }
+        CPPUNIT_ASSERT_EQUAL(0, ThrowingTracked::alive);
+
+        {
+            Array<ThrowingTracked> array;
+            for (int i = 0; i < 5; ++i) {
+                array.insert(ThrowingTracked(i));
+            }
+
             array.remove(0);
             CPPUNIT_ASSERT_EQUAL(4, array.size());
-            array.insert(FailingAssign(42));
-            CPPUNIT_ASSERT_EQUAL(5, array.size());
-            CPPUNIT_ASSERT_EQUAL(5, FailingAssign::alive);
+            CPPUNIT_ASSERT_EQUAL(1, array[0].value);
+            CPPUNIT_ASSERT_EQUAL(4, array[3].value);
+            CPPUNIT_ASSERT_EQUAL(4, ThrowingTracked::alive);
+
+            array.remove(array.size() - 1);
+            CPPUNIT_ASSERT_EQUAL(3, array.size());
+            CPPUNIT_ASSERT_EQUAL(3, ThrowingTracked::alive);
         }
-        CPPUNIT_ASSERT_EQUAL(0, FailingAssign::alive);
+        CPPUNIT_ASSERT_EQUAL(0, ThrowingTracked::alive);
+    }
+
+    void testNonAssignableType() {
+        Array<Immutable> array;
+        for (int i = 0; i < 5; ++i) {
+            CPPUNIT_ASSERT_EQUAL(i, array.insert(Immutable(i * 10)));
+        }
+
+        CPPUNIT_ASSERT_EQUAL(0, array.insert(0, Immutable(99)));
+        CPPUNIT_ASSERT_EQUAL(3, array.insert(3, Immutable(77)));
+
+        const int afterInsert[] = {99, 0, 10, 77, 20, 30, 40};
+        CPPUNIT_ASSERT_EQUAL(7, array.size());
+        for (int i = 0; i < array.size(); ++i) {
+            CPPUNIT_ASSERT_EQUAL(afterInsert[i], array[i].value);
+        }
+
+        array.remove(3);
+        array.remove(0);
+        const int afterRemove[] = {0, 10, 20, 30, 40};
+        CPPUNIT_ASSERT_EQUAL(5, array.size());
+        for (int i = 0; i < array.size(); ++i) {
+            CPPUNIT_ASSERT_EQUAL(afterRemove[i], array[i].value);
+        }
+
+        Array<Immutable> copy(array);
+        CPPUNIT_ASSERT_EQUAL(5, copy.size());
+        copy.insert(Immutable(50));
+        CPPUNIT_ASSERT_EQUAL(5, array.size());
+
+        Array<Immutable> assigned;
+        assigned = copy;
+        CPPUNIT_ASSERT_EQUAL(6, assigned.size());
+        CPPUNIT_ASSERT_EQUAL(50, assigned[5].value);
+
+        assigned = std::move(copy);
+        CPPUNIT_ASSERT_EQUAL(6, assigned.size());
+        CPPUNIT_ASSERT_EQUAL(0, copy.size());
+        CPPUNIT_ASSERT_EQUAL(6, assigned.insert(Immutable(60)));
+        CPPUNIT_ASSERT_EQUAL(60, assigned[6].value);
     }
 
     void testCopyConstructorExceptionSafety() {
